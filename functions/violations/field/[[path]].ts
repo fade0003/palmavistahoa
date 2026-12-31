@@ -17,6 +17,8 @@ import {
   cleanSnapshot,
   FieldInputError,
 } from "../../../lib/field/validate";
+import { parseExportQuery, parseExportRequest } from "../../../lib/field/export-request";
+import { exportFieldReport } from "./export";
 import {
   createEntry,
   deleteEntry,
@@ -96,6 +98,10 @@ export const onRequest: PagesFunction<Env, "path"> = async (context) => {
       return await reportStatusFromRequest(context.request, db);
     }
 
+    if (parts.length === 1 && parts[0] === "export" && (method === "GET" || method === "POST")) {
+      return await exportFromRequest(context.request, db, context.env.FIELD_PHOTOS);
+    }
+
     if (parts.length === 2 && parts[0] === "entries" && method === "PATCH") {
       return await patchFromRequest(context.request, db, parts[1], auth.email);
     }
@@ -162,6 +168,23 @@ async function createFromRequest(
     photos,
   });
   return json({ entry }, 201);
+}
+
+async function exportFromRequest(
+  request: Request,
+  db: D1Database,
+  bucket: R2Bucket | undefined,
+): Promise<Response> {
+  if (request.method === "GET") {
+    return exportFieldReport(db, bucket, parseExportQuery(new URL(request.url)));
+  }
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    throw new FieldInputError("Export request must be JSON.");
+  }
+  return exportFieldReport(db, bucket, parseExportRequest(body));
 }
 
 async function reportStatusFromRequest(request: Request, db: D1Database): Promise<Response> {

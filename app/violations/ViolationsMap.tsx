@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Circle, CircleMarker, LayerGroup, Map as LeafletMap, Marker, TileLayer } from "leaflet";
 import { FieldPanel, latestHomeFieldLine } from "./FieldPanel";
+import { SentryExport } from "./SentryExport";
 import { SentryQueue } from "./SentryQueue";
 import { TopChrome, type ChromePanel } from "./TopChrome";
 import { driveSessionStart, shareFieldReport } from "./field/share";
@@ -742,6 +743,17 @@ export default function ViolationsMap() {
           busy={field.flushing}
           onClose={() => setChrome(null)}
           onSetStatus={field.markReportStatus}
+          onExport={() => setChrome("export")}
+        />
+      )}
+
+      {panel === "export" && (
+        <SentryExport
+          homes={homes}
+          entries={field.entries}
+          busy={field.flushing}
+          onClose={() => setChrome(null)}
+          onMarkSent={(ids) => field.markReportStatus(ids, "sent")}
         />
       )}
 

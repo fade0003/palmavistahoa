@@ -68,6 +68,8 @@ A disposition is keyed by the home id plus a hash of the violation date, code, a
 
 Email this home, this drive, the last 7 days, or all notes writes a plain-text letter to Sentry Management. The letter is the email body. Photos stay in the HTML file shared or saved with that letter. The recipient is left blank so the board member chooses the management address in Mail. Sending the letter does not change status. New observations are `pending` until someone marks them `sent`; `sent_at` is the first time they were marked. The sent list on the map groups them and can export a CSV. "On phone" is the offline queue, not the Sentry status.
 
+**Export for Sentry** on `/violations` builds Word files for the management company. `POST /violations/field/export` stays under `/violations` and checks the Access JWT. Default selection is observations not yet marked sent. The combined `.docx` has a title page, a summary table, and one section per address. **One Word file per address** downloads a ZIP of self-contained reports named like `104 Example Ct - 2026-12-31.docx`, worded so Sentry can forward a file to that resident. Export copies of photos are resized to a 1600px long edge, re-encoded as JPEG, and stripped of EXIF/GPS. HEIC is converted when the phone can decode it. Originals in R2 are not changed. After a download, **Mark these as sent to Sentry** is optional and is never automatic.
+
 **Do not commit field notes, photos, or exports.** They are board records.
 
 Local preview of the static map only (no field storage):

@@ -329,6 +329,22 @@ export async function readPhoto(
   return { body: object.body, contentType: row.content_type };
 }
 
+export async function readPhotoBytes(
+  db: D1Database,
+  bucket: R2Bucket | undefined,
+  id: string,
+): Promise<{ bytes: Uint8Array; contentType: string } | null> {
+  if (!bucket) return null;
+  const row = await db
+    .prepare("SELECT r2_key, content_type FROM field_photos WHERE id = ?")
+    .bind(id)
+    .first<{ r2_key: string; content_type: string }>();
+  if (!row) return null;
+  const object = await bucket.get(row.r2_key);
+  if (!object) return null;
+  return { bytes: new Uint8Array(await object.arrayBuffer()), contentType: row.content_type };
+}
+
 export async function readPhotoFiles(files: File[]): Promise<CreateFieldInput["photos"]> {
   if (files.length > MAX_PHOTOS) throw new FieldInputError(`No more than ${MAX_PHOTOS} photos.`);
   const photos: CreateFieldInput["photos"] = [];
