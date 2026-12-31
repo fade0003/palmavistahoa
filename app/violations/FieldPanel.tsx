@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { FIELD_CATEGORIES } from "../../lib/field/categories";
 import { violationKey } from "../../lib/field/keys";
 import { isOpenStatus, latestDisposition } from "../../lib/field/match";
@@ -194,6 +194,20 @@ export function FieldPanel({
   const [editNote, setEditNote] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+
+  async function runSave(work: () => Promise<void>) {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      await work();
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
 
   useEffect(() => {
     let cancel = false;
@@ -222,42 +236,46 @@ export function FieldPanel({
   }
 
   async function saveIssue() {
-    const fix = await capturePosition(position);
-    await onCreate({
-      homeId: home.id,
-      address: home.address,
-      kind: "issue",
-      disposition: null,
-      category,
-      note: issueNote,
-      lat: fix?.lat ?? null,
-      lon: fix?.lon ?? null,
-      sentry: null,
-      photos: issuePhotos.map((photo) => ({ blob: photo.blob })),
+    await runSave(async () => {
+      const fix = await capturePosition(position);
+      await onCreate({
+        homeId: home.id,
+        address: home.address,
+        kind: "issue",
+        disposition: null,
+        category,
+        note: issueNote,
+        lat: fix?.lat ?? null,
+        lon: fix?.lon ?? null,
+        sentry: null,
+        photos: issuePhotos.map((photo) => ({ blob: photo.blob })),
+      });
+      issuePhotos.forEach((photo) => URL.revokeObjectURL(photo.url));
+      setIssuePhotos([]);
+      setIssueNote("");
+      setIssueOpen(false);
+      setMessage("Issue recorded. It is not sent to Sentry yet.");
     });
-    issuePhotos.forEach((photo) => URL.revokeObjectURL(photo.url));
-    setIssuePhotos([]);
-    setIssueNote("");
-    setIssueOpen(false);
-    setMessage("Issue recorded. It is not sent to Sentry yet.");
   }
 
   async function saveNote() {
-    const fix = await capturePosition(position);
-    await onCreate({
-      homeId: home.id,
-      address: home.address,
-      kind: "note",
-      disposition: null,
-      category: null,
-      note: propertyNote,
-      lat: fix?.lat ?? null,
-      lon: fix?.lon ?? null,
-      sentry: null,
-      photos: [],
+    await runSave(async () => {
+      const fix = await capturePosition(position);
+      await onCreate({
+        homeId: home.id,
+        address: home.address,
+        kind: "note",
+        disposition: null,
+        category: null,
+        note: propertyNote,
+        lat: fix?.lat ?? null,
+        lon: fix?.lon ?? null,
+        sentry: null,
+        photos: [],
+      });
+      setPropertyNote("");
+      setMessage("Note recorded. It is not sent to Sentry yet.");
     });
-    setPropertyNote("");
-    setMessage("Note recorded. It is not sent to Sentry yet.");
   }
 
   function renderItems(title: string, items: ViolationItem[]) {
@@ -273,10 +291,12 @@ export function FieldPanel({
             item={item}
             latest={keys[itemIdentity(item)] ? latestDisposition(homeEntries, home.id, keys[itemIdentity(item)]) : null}
             position={position}
-            busy={busy}
+            busy={busy || saving}
             onSave={async (draft) => {
-              await onCreate({ ...draft, homeId: home.id, address: home.address, kind: "disposition" });
-              setMessage("Field observation recorded. It is not sent to Sentry yet. Sentry's own status is unchanged.");
+              await runSave(async () => {
+                await onCreate({ ...draft, homeId: home.id, address: home.address, kind: "disposition" });
+                setMessage("Field observation recorded. It is not sent to Sentry yet. Sentry's own status is unchanged.");
+              });
             }}
           />
         ))}
@@ -340,8 +360,8 @@ export function FieldPanel({
               ))}
             </div>
           )}
-          <button type="submit" className="btn-resolved" disabled={busy}>
-            Save issue
+          <button type="submit" className="btn-resolved" disabled={busy || saving}>
+            {saving ? "Saving…" : "Save issue"}
           </button>
         </form>
       )}
@@ -358,10 +378,10 @@ export function FieldPanel({
       <button
         type="button"
         className="tool-button"
-        disabled={busy || !propertyNote.trim()}
+        disabled={busy || saving || !propertyNote.trim()}
         onClick={() => void saveNote().catch((err: unknown) => setMessage(err instanceof Error ? err.message : "Could not save the note."))}
       >
-        Add note
+        {saving ? "Saving…" : "Add note"}
       </button>
 
       {renderItems("Violations", home.violations)}

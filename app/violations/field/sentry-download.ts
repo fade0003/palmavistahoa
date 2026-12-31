@@ -4,6 +4,7 @@ import {
   DOCX_TYPE,
   ZIP_TYPE,
 } from "../../../lib/field/sentry-docx";
+import { dedupeFieldEntries, hashPhotoBytes, type PhotoFingerprint } from "../../../lib/field/dedupe";
 import {
   easternDay,
   filterExportEntries,
@@ -46,28 +47,38 @@ export async function fetchExportPlan(filter: SentryExportFilter): Promise<Expor
   return (await response.json()) as ExportPlanResponse;
 }
 
-async function compressedPhotos(entry: FieldEntry): Promise<ExportObservation["photoFiles"]> {
-  const photos: ExportObservation["photoFiles"] = [];
-  for (const photo of entry.photos) {
-    const response = await fetch(photo.url, { cache: "no-store" });
-    if (!response.ok) continue;
-    try {
-      const bytes = await compressExportBlob(await response.blob());
-      photos.push({ id: photo.id, bytes, contentType: "image/jpeg" });
-    } catch {
-      // Keep going so one bad photo does not block the report.
-    }
-  }
-  return photos;
-}
-
 async function loadObservations(entries: FieldEntry[], filter: SentryExportFilter): Promise<ExportObservation[]> {
-  const selected = filterExportEntries(entries, filter);
-  const observations: ExportObservation[] = [];
-  for (const entry of selected) {
-    observations.push({ ...entry, photoFiles: await compressedPhotos(entry) });
+  const fingerprints = new Map<string, PhotoFingerprint[]>();
+  const compressed = new Map<string, ExportObservation["photoFiles"]>();
+  for (const entry of entries) {
+    if (entry.id.startsWith("local:")) continue;
+    const prints: PhotoFingerprint[] = [];
+    const photoFiles: ExportObservation["photoFiles"] = [];
+    for (const photo of entry.photos) {
+      const response = await fetch(photo.url, { cache: "no-store" });
+      if (!response.ok) {
+        prints.push({ byteSize: photo.byteSize, contentType: photo.contentType });
+        continue;
+      }
+      const blob = await response.blob();
+      const original = new Uint8Array(await blob.arrayBuffer());
+      prints.push({
+        byteSize: original.byteLength,
+        contentType: blob.type || photo.contentType,
+        contentHash: hashPhotoBytes(original),
+      });
+      try {
+        const bytes = await compressExportBlob(blob);
+        photoFiles.push({ id: photo.id, bytes, contentType: "image/jpeg" });
+      } catch {
+        // Keep going so one bad photo does not block the report.
+      }
+    }
+    fingerprints.set(entry.id, prints);
+    compressed.set(entry.id, photoFiles);
   }
-  return observations;
+  const selected = filterExportEntries(dedupeFieldEntries(entries, fingerprints), filter);
+  return selected.map((entry) => ({ ...entry, photoFiles: compressed.get(entry.id) ?? [] }));
 }
 
 export async function buildClientExport(options: {

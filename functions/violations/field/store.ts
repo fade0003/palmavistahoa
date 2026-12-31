@@ -1,5 +1,6 @@
 import { violationKey } from "../../../lib/field/keys";
-import { FIELD_SCHEMA, reportStatusMigrations } from "../../../lib/field/schema";
+import { DUPLICATE_WINDOW_MS } from "../../../lib/field/dedupe";
+import { FIELD_SCHEMA, clientKeyMigrations, reportStatusMigrations } from "../../../lib/field/schema";
 import type { FieldDisposition, FieldEntry, FieldKind, FieldPhoto, ReportStatus } from "../../../lib/field/types";
 import {
   FieldInputError,
@@ -33,6 +34,7 @@ interface EntryRow {
   sentry_status: string | null;
   report_status: string | null;
   sent_at: string | null;
+  client_key?: string | null;
 }
 
 interface PhotoRow {
@@ -55,7 +57,7 @@ export function ensureFieldSchema(db: D1Database): Promise<void> {
       await db.batch(FIELD_SCHEMA.map((sql) => db.prepare(sql)));
       const info = await db.prepare("PRAGMA table_info(field_entries)").all<{ name: string }>();
       const names = (info.results ?? []).map((row) => row.name);
-      for (const sql of reportStatusMigrations(names)) {
+      for (const sql of [...reportStatusMigrations(names), ...clientKeyMigrations(names)]) {
         try {
           await db.prepare(sql).run();
         } catch (err) {
@@ -98,7 +100,12 @@ function toEntry(row: EntryRow, photos: PhotoRow[]): FieldEntry {
     photos: photos
       .filter((photo) => photo.entry_id === row.id)
       .sort((a, b) => a.sort_index - b.sort_index)
-      .map((photo) => ({ id: photo.id, url: photoUrl(photo.id) })),
+      .map((photo) => ({
+        id: photo.id,
+        url: photoUrl(photo.id),
+        contentType: photo.content_type,
+        byteSize: photo.byte_size,
+      })),
   };
 }
 
@@ -142,53 +149,121 @@ export interface CreateFieldInput {
   authorEmail: string;
   sentry: { date: string; code: string; description: string; status: string } | null;
   photos: { bytes: Uint8Array; type: "image/jpeg" | "image/png" | "image/webp" }[];
+  clientKey: string | null;
+}
+
+async function entryIdByClientKey(db: D1Database, clientKey: string): Promise<string | null> {
+  const row = await db.prepare("SELECT id FROM field_entries WHERE client_key = ?").bind(clientKey).first<{ id: string }>();
+  return row?.id ?? null;
+}
+
+async function recentIdenticalEntryId(
+  db: D1Database,
+  input: CreateFieldInput,
+  violation: string | null,
+): Promise<string | null> {
+  const since = new Date(Date.now() - DUPLICATE_WINDOW_MS).toISOString();
+  const rows = await db
+    .prepare(
+      `SELECT id FROM field_entries
+       WHERE author_email = ? AND home_id = ? AND kind = ? AND note = ?
+         AND IFNULL(category, '') = ? AND IFNULL(disposition, '') = ? AND IFNULL(violation_key, '') = ?
+         AND created_at >= ?
+       ORDER BY created_at ASC, id ASC`,
+    )
+    .bind(
+      input.authorEmail,
+      input.homeId,
+      input.kind,
+      input.note,
+      input.category ?? "",
+      input.disposition ?? "",
+      violation ?? "",
+      since,
+    )
+    .all<{ id: string }>();
+  const wanted = input.photos.map((photo) => `${photo.bytes.byteLength}:${photo.type}`).join("|");
+  for (const row of rows.results ?? []) {
+    const photos = await db
+      .prepare("SELECT byte_size, content_type FROM field_photos WHERE entry_id = ? ORDER BY sort_index")
+      .bind(row.id)
+      .all<{ byte_size: number; content_type: string }>();
+    const signature = (photos.results ?? []).map((photo) => `${photo.byte_size}:${photo.content_type}`).join("|");
+    if (signature === wanted) return row.id;
+  }
+  return null;
 }
 
 export async function createEntry(
   db: D1Database,
   bucket: R2Bucket | undefined,
   input: CreateFieldInput,
-): Promise<FieldEntry> {
+): Promise<{ entry: FieldEntry; created: boolean }> {
   if (input.photos.length > MAX_PHOTOS) {
     throw new FieldInputError(`No more than ${MAX_PHOTOS} photos.`);
   }
   if (input.photos.length > 0 && !bucket) {
     throw new Error("photos-unconfigured");
   }
+  const key = input.sentry ? await violationKey(input.sentry) : null;
+  if (input.clientKey) {
+    const existingId = await entryIdByClientKey(db, input.clientKey);
+    if (existingId) {
+      const existing = await entryById(db, existingId);
+      if (existing) return { entry: existing, created: false };
+    }
+  } else {
+    const identicalId = await recentIdenticalEntryId(db, input, key);
+    if (identicalId) {
+      const existing = await entryById(db, identicalId);
+      if (existing) return { entry: existing, created: false };
+    }
+  }
+
   const now = new Date().toISOString();
   const id = crypto.randomUUID();
-  const key = input.sentry ? await violationKey(input.sentry) : null;
-  await db
-    .prepare(
-      `INSERT INTO field_entries (
-        id, home_id, address, kind, violation_key, disposition, category, note,
-        lat, lon, author_email, created_at, updated_at,
-        sentry_date, sentry_code, sentry_description, sentry_status,
-        report_status, sent_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      id,
-      input.homeId,
-      input.address,
-      input.kind,
-      key,
-      input.disposition,
-      input.category,
-      input.note,
-      input.lat,
-      input.lon,
-      input.authorEmail,
-      now,
-      now,
-      input.sentry?.date ?? null,
-      input.sentry?.code ?? null,
-      input.sentry?.description ?? null,
-      input.sentry?.status ?? null,
-      "pending",
-      null,
-    )
-    .run();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO field_entries (
+          id, home_id, address, kind, violation_key, disposition, category, note,
+          lat, lon, author_email, created_at, updated_at,
+          sentry_date, sentry_code, sentry_description, sentry_status,
+          report_status, sent_at, client_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        id,
+        input.homeId,
+        input.address,
+        input.kind,
+        key,
+        input.disposition,
+        input.category,
+        input.note,
+        input.lat,
+        input.lon,
+        input.authorEmail,
+        now,
+        now,
+        input.sentry?.date ?? null,
+        input.sentry?.code ?? null,
+        input.sentry?.description ?? null,
+        input.sentry?.status ?? null,
+        "pending",
+        null,
+        input.clientKey,
+      )
+      .run();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (input.clientKey && /unique/i.test(message)) {
+      const existingId = await entryIdByClientKey(db, input.clientKey);
+      const existing = existingId ? await entryById(db, existingId) : null;
+      if (existing) return { entry: existing, created: false };
+    }
+    throw err;
+  }
 
   const photos: FieldPhoto[] = [];
   try {
@@ -215,7 +290,7 @@ export async function createEntry(
 
   const created = await entryById(db, id);
   if (!created) throw new Error("insert-missing");
-  return created;
+  return { entry: created, created: true };
 }
 
 export async function setReportStatus(

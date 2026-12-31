@@ -21,7 +21,8 @@ export const FIELD_SCHEMA: readonly string[] = [
     sentry_description TEXT,
     sentry_status TEXT,
     report_status TEXT,
-    sent_at TEXT
+    sent_at TEXT,
+    client_key TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS idx_field_entries_home ON field_entries (home_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_field_entries_created ON field_entries (created_at)`,
@@ -56,4 +57,21 @@ export function reportStatusMigrations(existingColumns: readonly string[]): stri
 
 export function reportStatusMigrationSql(existingColumns: readonly string[]): string {
   return `${reportStatusMigrations(existingColumns).join(";\n\n")};\n`;
+}
+
+// Nullable client_key. Existing rows stay NULL, so the partial unique index
+// ignores them and does not fail when older duplicate observations are still present.
+export function clientKeyMigrations(existingColumns: readonly string[]): string[] {
+  const sql: string[] = [];
+  if (!existingColumns.includes("client_key")) {
+    sql.push("ALTER TABLE field_entries ADD COLUMN client_key TEXT");
+  }
+  sql.push(
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_field_entries_client_key ON field_entries (client_key) WHERE client_key IS NOT NULL AND client_key != ''",
+  );
+  return sql;
+}
+
+export function clientKeyMigrationSql(existingColumns: readonly string[]): string {
+  return `${clientKeyMigrations(existingColumns).join(";\n\n")};\n`;
 }

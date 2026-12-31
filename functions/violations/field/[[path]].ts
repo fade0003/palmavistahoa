@@ -7,6 +7,7 @@ import type { FieldDisposition, FieldKind } from "../../../lib/field/types";
 import {
   cleanAddress,
   cleanCategory,
+  cleanClientKey,
   cleanCoordinate,
   cleanDisposition,
   cleanEntryIds,
@@ -17,6 +18,7 @@ import {
   cleanSnapshot,
   FieldInputError,
 } from "../../../lib/field/validate";
+import { expandDuplicateIds } from "../../../lib/field/dedupe";
 import { parseExportQuery, parseExportRequest } from "../../../lib/field/export-request";
 import { exportFieldReport } from "./export";
 import {
@@ -154,7 +156,7 @@ async function createFromRequest(
       : null;
   const files = await photosFromForm(form);
   const photos = await readPhotoFiles(files);
-  const entry = await createEntry(db, bucket, {
+  const saved = await createEntry(db, bucket, {
     homeId: cleanHomeId(textField(form, "homeId")),
     address: cleanAddress(textField(form, "address")),
     kind,
@@ -166,8 +168,9 @@ async function createFromRequest(
     authorEmail,
     sentry,
     photos,
+    clientKey: cleanClientKey(textField(form, "clientKey")),
   });
-  return json({ entry }, 201);
+  return json({ entry: saved.entry }, saved.created ? 201 : 200);
 }
 
 async function exportFromRequest(
@@ -194,7 +197,9 @@ async function reportStatusFromRequest(request: Request, db: D1Database): Promis
   } catch {
     throw new FieldInputError("Status update must be JSON.");
   }
-  const entries = await setReportStatus(db, cleanEntryIds(body.ids), cleanReportStatus(body.status));
+  const ids = cleanEntryIds(body.ids);
+  const listed = await listEntries(db, null);
+  const entries = await setReportStatus(db, expandDuplicateIds(listed, ids), cleanReportStatus(body.status));
   return json({ entries });
 }
 

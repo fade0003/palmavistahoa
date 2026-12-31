@@ -5,6 +5,7 @@ import {
   DOCX_TYPE,
   ZIP_TYPE,
 } from "../../../lib/field/sentry-docx";
+import { dedupeFieldEntries, hashPhotoBytes, type PhotoFingerprint } from "../../../lib/field/dedupe";
 import {
   easternDay,
   filterExportEntries,
@@ -28,18 +29,41 @@ async function loadObservations(
   request: ExportRequest,
 ): Promise<ExportObservation[]> {
   const listed = await listEntries(db, null);
-  const selected = filterExportEntries(listed, request.filter);
-  const observations: ExportObservation[] = [];
-  for (const entry of selected) {
-    if (request.mode === "plan") {
-      observations.push({ ...entry, photoFiles: [] });
-      continue;
-    }
-    const photoFiles = [];
+  if (request.mode === "plan") {
+    return filterExportEntries(dedupeFieldEntries(listed), request.filter).map((entry) => ({
+      ...entry,
+      photoFiles: [],
+    }));
+  }
+
+  const fingerprints = new Map<string, PhotoFingerprint[]>();
+  const originals = new Map<string, Uint8Array>();
+  for (const entry of listed) {
+    const prints: PhotoFingerprint[] = [];
     for (const photo of entry.photos) {
       const original = await readPhotoBytes(db, bucket, photo.id);
-      if (!original) continue;
-      const compressed = await compressPhotoForExportOrNull(original.bytes);
+      if (!original) {
+        prints.push({ byteSize: photo.byteSize, contentType: photo.contentType });
+        continue;
+      }
+      originals.set(photo.id, original.bytes);
+      prints.push({
+        byteSize: original.bytes.byteLength,
+        contentType: original.contentType,
+        contentHash: hashPhotoBytes(original.bytes),
+      });
+    }
+    fingerprints.set(entry.id, prints);
+  }
+
+  const selected = filterExportEntries(dedupeFieldEntries(listed, fingerprints), request.filter);
+  const observations: ExportObservation[] = [];
+  for (const entry of selected) {
+    const photoFiles = [];
+    for (const photo of entry.photos) {
+      const bytes = originals.get(photo.id);
+      if (!bytes) continue;
+      const compressed = await compressPhotoForExportOrNull(bytes);
       if (!compressed) continue;
       photoFiles.push({
         id: photo.id,
@@ -69,7 +93,7 @@ export async function exportFieldReport(
   request: ExportRequest,
 ): Promise<Response> {
   if (!bucket) {
-    const listed = await listEntries(db, null);
+    const listed = dedupeFieldEntries(await listEntries(db, null));
     const selected = filterExportEntries(listed, request.filter);
     if (selected.some((entry) => entry.photos.length > 0)) {
       throw new FieldInputError("Field photos are not configured.", 503);
