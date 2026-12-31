@@ -8,6 +8,7 @@ export const MAX_ADDRESS_LENGTH = 200;
 
 const HOME_ID = /^[a-f0-9]{8,64}$/i;
 const ENTRY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CLIENT_KEY = ENTRY_ID;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_STATUS_BATCH = 200;
 
@@ -68,6 +69,14 @@ export function cleanEntryIds(value: unknown): string[] {
     return id.trim().toLowerCase();
   });
   return [...new Set(ids)];
+}
+
+export function cleanClientKey(value: unknown): string | null {
+  if (value == null || value === "") return null;
+  if (typeof value !== "string" || !CLIENT_KEY.test(value.trim())) {
+    throw new FieldInputError("Save key is not valid.");
+  }
+  return value.trim().toLowerCase();
 }
 
 export function cleanDisposition(value: unknown): FieldDisposition {

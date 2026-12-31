@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS field_entries (
   sentry_description TEXT,
   sentry_status TEXT,
   report_status TEXT,
-  sent_at TEXT
+  sent_at TEXT,
+  client_key TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_field_entries_home ON field_entries (home_id, created_at);

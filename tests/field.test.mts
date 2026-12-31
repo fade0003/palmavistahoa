@@ -82,6 +82,7 @@ test("schema migration matches the lazy init statements", () => {
   assert.match(migration, /CREATE TABLE IF NOT EXISTS field_entries/);
   assert.match(migration, /report_status TEXT/);
   assert.match(migration, /sent_at TEXT/);
+  assert.match(migration, /client_key TEXT/);
   assert.match(migration, /CREATE TABLE IF NOT EXISTS field_photos/);
 });
 

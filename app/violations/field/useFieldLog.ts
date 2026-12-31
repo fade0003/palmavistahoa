@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { violationKey } from "../../../lib/field/keys";
 import type { FieldDisposition, FieldEntry, FieldKind, ReportStatus, SentrySnapshot } from "../../../lib/field/types";
 
@@ -40,6 +40,7 @@ interface StoredDraft {
   lon: number | null;
   sentry: SentrySnapshot | null;
   violationKey: string | null;
+  clientKey?: string;
   photos: StoredPhoto[];
 }
 
@@ -133,6 +134,7 @@ async function postDraft(draft: StoredDraft): Promise<FieldEntry> {
     form.set("violationDescription", draft.sentry.description);
     form.set("violationStatus", draft.sentry.status);
   }
+  if (draft.clientKey) form.set("clientKey", draft.clientKey);
   draft.photos.forEach((photo, index) => {
     form.append("photos", new Blob([photo.buffer], { type: photo.type }), `photo-${index}.jpg`);
   });
@@ -168,7 +170,7 @@ function jobToEntry(job: Extract<OutboxJob, { op: "create" }>, previews: string[
   };
 }
 
-async function toStored(draft: FieldDraft): Promise<StoredDraft> {
+async function toStored(draft: FieldDraft, clientKey: string): Promise<StoredDraft> {
   const photos: StoredPhoto[] = [];
   for (const photo of draft.photos) {
     photos.push({ type: photo.blob.type || "image/jpeg", buffer: await photo.blob.arrayBuffer() });
@@ -184,8 +186,23 @@ async function toStored(draft: FieldDraft): Promise<StoredDraft> {
     lon: draft.lon,
     sentry: draft.sentry,
     violationKey: draft.sentry ? await violationKey(draft.sentry) : null,
+    clientKey,
     photos,
   };
+}
+
+function sameQueuedCreate(job: OutboxJob, draft: StoredDraft): boolean {
+  if (job.op !== "create") return false;
+  if (draft.clientKey && job.draft.clientKey === draft.clientKey) return true;
+  return (
+    job.draft.homeId === draft.homeId &&
+    job.draft.kind === draft.kind &&
+    (job.draft.category ?? "") === (draft.category ?? "") &&
+    (job.draft.disposition ?? "") === (draft.disposition ?? "") &&
+    job.draft.note === draft.note &&
+    job.draft.photos.length === draft.photos.length &&
+    job.draft.photos.every((photo, index) => photo.buffer.byteLength === draft.photos[index]?.buffer.byteLength)
+  );
 }
 
 export function useFieldLog() {
@@ -195,6 +212,7 @@ export function useFieldLog() {
   const [previews, setPreviews] = useState<Record<string, string[]>>({});
   const [storageError, setStorageError] = useState<string | null>(null);
   const [flushing, setFlushing] = useState(false);
+  const flushLock = useRef(false);
 
   const refresh = useCallback(async () => {
     const response = await fetch("/violations/field/entries", { cache: "no-store" });
@@ -235,13 +253,22 @@ export function useFieldLog() {
   }, []);
 
   const flush = useCallback(async () => {
+    if (flushLock.current) return;
     const stored = await idbAll();
     if (stored.length === 0) return;
+    flushLock.current = true;
     setFlushing(true);
     try {
       for (const job of stored) {
         try {
-          if (job.op === "create") await postDraft(job.draft);
+          if (job.op === "create") {
+            let draft = job.draft;
+            if (!draft.clientKey) {
+              draft = { ...draft, clientKey: crypto.randomUUID() };
+              await idbPut({ ...job, draft });
+            }
+            await postDraft(draft);
+          }
           else if (job.op === "delete") {
             const response = await fetch(`/violations/field/entries/${job.entryId}`, { method: "DELETE", cache: "no-store" });
             if (!response.ok && response.status !== 404) {
@@ -268,6 +295,7 @@ export function useFieldLog() {
       await reloadJobs();
       await refresh();
     } finally {
+      flushLock.current = false;
       setFlushing(false);
     }
   }, [refresh, reloadJobs]);
@@ -301,11 +329,15 @@ export function useFieldLog() {
     };
   }, [flush]);
 
-  const queueCreate = useCallback(async (draft: FieldDraft) => {
-    const stored = await toStored(draft);
+  const queueStored = useCallback(async (stored: StoredDraft, photoBlobs: Blob[]) => {
+    const existing = (await idbAll()).find((job) => sameQueuedCreate(job, stored));
+    if (existing) {
+      setStorageError("Saved on this phone. It will send when the signal returns.");
+      return;
+    }
     const job: OutboxJob = { id: crypto.randomUUID(), op: "create", createdAt: new Date().toISOString(), draft: stored };
     await idbPut(job);
-    const urls = draft.photos.map((photo) => URL.createObjectURL(photo.blob));
+    const urls = photoBlobs.map((blob) => URL.createObjectURL(blob));
     setPreviews((current) => ({ ...current, [job.id]: urls }));
     setJobs((current) => [...current, job]);
     setStorageError("Saved on this phone. It will send when the signal returns.");
@@ -313,21 +345,21 @@ export function useFieldLog() {
 
   const create = useCallback(
     async (draft: FieldDraft) => {
-      const stored = await toStored(draft);
+      const stored = await toStored(draft, crypto.randomUUID());
       try {
         await postDraft(stored);
         await refresh();
         setStorageError(null);
       } catch (error) {
         if (shouldQueue(error)) {
-          await queueCreate(draft);
+          await queueStored(stored, draft.photos.map((photo) => photo.blob));
           return;
         }
         setStorageError(error instanceof Error ? error.message : "Could not save the field entry.");
         throw error;
       }
     },
-    [queueCreate, refresh],
+    [queueStored, refresh],
   );
 
   const patch = useCallback(

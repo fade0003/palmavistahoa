@@ -53,11 +53,13 @@ export function SentryQueue({
   busy,
   onClose,
   onSetStatus,
+  onExport,
 }: {
   entries: FieldEntry[];
   busy: boolean;
   onClose: () => void;
   onSetStatus: (ids: string[], status: ReportStatus) => Promise<boolean>;
+  onExport?: () => void;
 }) {
   const [picked, setPicked] = useState<string[]>([]);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -111,6 +113,11 @@ export function SentryQueue({
         <button type="button" className="tool-button" disabled={server.length === 0} onClick={() => void exportLedger()}>
           Export CSV
         </button>
+        {onExport && (
+          <button type="button" className="tool-button" onClick={onExport}>
+            Export for Sentry
+          </button>
+        )}
       </div>
       {exportError && <p className="form-error">{exportError}</p>}
 

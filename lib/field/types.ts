@@ -5,6 +5,8 @@ export type ReportStatus = "pending" | "sent";
 export interface FieldPhoto {
   id: string;
   url: string;
+  contentType?: string;
+  byteSize?: number;
 }
 
 export interface FieldEntry {

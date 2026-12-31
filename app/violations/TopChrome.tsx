@@ -4,7 +4,7 @@ import Link from "next/link";
 import { formatDate, formatMoney } from "./geo";
 import type { Home, HomeFilter, ViolationsData } from "./types";
 
-export type ChromePanel = "search" | "filters" | "summary" | "queue" | null;
+export type ChromePanel = "search" | "filters" | "summary" | "queue" | "export" | null;
 
 const FILTERS: { id: HomeFilter; label: string }[] = [
   { id: "all", label: "All" },
@@ -101,6 +101,14 @@ export function TopChrome({
           onClick={() => setPanel(panel === "queue" ? null : "queue")}
         >
           {unsentCount > 0 ? `${unsentCount} not sent` : "Sent list"}
+        </button>
+        <button
+          type="button"
+          className="pending-pill queue-pill"
+          aria-expanded={panel === "export"}
+          onClick={() => setPanel(panel === "export" ? null : "export")}
+        >
+          Export
         </button>
         <Link className="portal-link bar-link" href="/">
           Portal
@@ -234,6 +242,7 @@ export function TopChrome({
             <button type="button" className="tool-button" onClick={onExportWeek}>Email last 7 days</button>
             <button type="button" className="tool-button" onClick={onExportAll}>Email all notes</button>
             <button type="button" className="tool-button" onClick={() => setPanel("queue")}>Sent list</button>
+            <button type="button" className="tool-button" onClick={() => setPanel("export")}>Export for Sentry</button>
           </div>
           {data.sources && (
             <p className="sources">

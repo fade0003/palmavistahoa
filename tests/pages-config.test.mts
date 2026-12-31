@@ -22,7 +22,10 @@ test("protected functions check Access and public functions do not", () => {
     assert.match(read(file), /requireAccess/);
   }
   assert.match(read("functions/violations/field/[[path]].ts"), /authenticateAccess/);
+  assert.match(read("functions/violations/field/[[path]].ts"), /parts\[0\] === "export"/);
+  assert.match(read("functions/violations/field/export.ts"), /compressPhotoForExportOrNull/);
   assert.equal(existsSync("functions/violations/field.ts"), false);
+  assert.equal(existsSync("functions/api/field-export.ts"), false);
 
   const publicFiles = [
     "functions/api/content.ts",
